@@ -19,13 +19,14 @@ import { useCanvasStore } from "../../store/canvasStore";
 import { useNotesStore } from "../../store/notesStore";
 import { useWidgetsStore } from "../../store/widgetsStore";
 import { useSettingsStore, THEME_COLORS } from "../../store/settingsStore";
+import { useUiStore } from "../../store/uiStore";
 import { useUpdateStore } from "../../store/updateStore";
 import { useCanvasNavigation } from "../../hooks/useCanvasNavigation";
 import { GridOverlay } from "./GridOverlay";
 import { FrameBorder } from "./FrameBorder";
 import { NotesLayer } from "./NotesLayer";
 import { WidgetsLayer } from "./WidgetsLayer";
-import { PlacementOverlay } from "./PlacementOverlay";
+import { MarqueeOverlay, PlacementOverlay } from "./PlacementOverlay";
 import { CanvasControls } from "./CanvasControls";
 import { NoteContextMenu } from "./NoteContextMenu";
 import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
@@ -38,6 +39,7 @@ import { ShapeToolbar } from "./ShapeToolbar";
 export function InfiniteCanvas() {
   const viewportRef = useRef<HTMLDivElement>(null);
   const placementActive = useCanvasStore((s) => s.placementActive);
+  const marqueeActive = useUiStore((s) => s.marqueeActive);
   const theme = useSettingsStore((s) => s.theme);
 
   useCanvasNavigation(viewportRef);
@@ -57,7 +59,7 @@ export function InfiniteCanvas() {
         position: "fixed",
         inset: 0,
         overflow: "hidden",
-        cursor: placementActive ? "crosshair" : "grab",
+        cursor: placementActive || marqueeActive ? "crosshair" : "grab",
         userSelect: "none",
         // The root canvas colour (theme-dependent); the note you're inside
         // (and its ancestors) are drawn as bounded rects by FrameBorder.
@@ -70,6 +72,7 @@ export function InfiniteCanvas() {
       <WidgetsLayer />
       <SelectionFrame />
       <PlacementOverlay />
+      <MarqueeOverlay />
       <CanvasControls />
       <TextToolbar />
       <ImageToolbar />

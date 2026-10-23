@@ -73,7 +73,7 @@ export function WidgetChrome({
       }}
       onPointerDown={onSelectPointerDown}
     >
-      {selected && interactive && (
+      {selected && interactive && !multi && (
         <div
           data-widget-interactive=""
           data-object-handle=""

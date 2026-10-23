@@ -8,6 +8,7 @@
 
 import { create } from "zustand";
 import { db } from "../db/database";
+import { historyBatch, recordWidget, seedWidgets } from "../lib/history";
 import {
   DEFAULT_TEXT_ALIGN,
   DEFAULT_TEXT_COLOR,
@@ -136,6 +137,7 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
       byNoteId: indexByNote(all),
       version: s.version + 1,
     }));
+    seedWidgets(all);
   },
 
   addWidget(input) {
@@ -174,20 +176,24 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
 
     set((s) => ({ version: s.version + 1 }));
     void db.widgets.add(widget);
+    recordWidget(widget.id, widget);
     return widget;
   },
 
   importWidgets(widgets) {
     if (widgets.length === 0) return;
-    const { byId, byNoteId } = get();
-    for (const widget of widgets) {
-      byId.set(widget.id, widget);
-      const list = byNoteId.get(widget.noteId) ?? [];
-      list.push(widget.id);
-      byNoteId.set(widget.noteId, list);
-    }
-    set((s) => ({ version: s.version + 1 }));
-    void db.widgets.bulkAdd(widgets);
+    historyBatch(() => {
+      const { byId, byNoteId } = get();
+      for (const widget of widgets) {
+        byId.set(widget.id, widget);
+        const list = byNoteId.get(widget.noteId) ?? [];
+        list.push(widget.id);
+        byNoteId.set(widget.noteId, list);
+        recordWidget(widget.id, widget);
+      }
+      set((s) => ({ version: s.version + 1 }));
+      void db.widgets.bulkAdd(widgets);
+    });
   },
 
   moveWidget(id, x, y, width, height, rotation) {
@@ -206,6 +212,7 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
     if (!widget) return;
     widget.updatedAt = new Date();
     void db.widgets.put(widget);
+    recordWidget(id, widget);
   },
 
   updateWidget(id, patch) {
@@ -214,22 +221,26 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
     Object.assign(widget, patch, { updatedAt: new Date() });
     set((s) => ({ version: s.version + 1 }));
     void db.widgets.put(widget);
+    recordWidget(id, widget);
   },
 
   deleteWidget(id) {
     const { byId, byNoteId } = get();
     const widget = byId.get(id);
     if (!widget) return;
-    byId.delete(id);
-    const list = byNoteId.get(widget.noteId);
-    if (list) {
-      byNoteId.set(
-        widget.noteId,
-        list.filter((wid) => wid !== id)
-      );
-    }
-    set((s) => ({ version: s.version + 1 }));
-    void db.widgets.delete(id);
+    historyBatch(() => {
+      recordWidget(id, null);
+      byId.delete(id);
+      const list = byNoteId.get(widget.noteId);
+      if (list) {
+        byNoteId.set(
+          widget.noteId,
+          list.filter((wid) => wid !== id)
+        );
+      }
+      set((s) => ({ version: s.version + 1 }));
+      void db.widgets.delete(id);
+    });
   },
 
   deleteForNotes(noteIds) {
@@ -238,15 +249,19 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
     const removed: string[] = [];
     for (const noteId of noteIds) {
       const ids = byNoteId.get(noteId) ?? [];
-      for (const id of ids) {
-        byId.delete(id);
-        removed.push(id);
-      }
-      byNoteId.delete(noteId);
+      for (const id of ids) removed.push(id);
     }
     if (removed.length === 0) return;
-    set((s) => ({ version: s.version + 1 }));
-    void db.widgets.bulkDelete(removed);
+    historyBatch(() => {
+      for (const id of removed) recordWidget(id, null);
+      for (const noteId of noteIds) {
+        const ids = byNoteId.get(noteId) ?? [];
+        for (const id of ids) byId.delete(id);
+        byNoteId.delete(noteId);
+      }
+      set((s) => ({ version: s.version + 1 }));
+      void db.widgets.bulkDelete(removed);
+    });
   },
 
   getWidget(id) {
@@ -296,7 +311,10 @@ export const useWidgetsStore = create<WidgetsStore>((set, get) => ({
       }
     });
     if (changed.length === 0) return;
-    set((s) => ({ version: s.version + 1 }));
-    void db.widgets.bulkPut(changed);
+    historyBatch(() => {
+      set((s) => ({ version: s.version + 1 }));
+      void db.widgets.bulkPut(changed);
+      for (const item of changed) recordWidget(item.id, item);
+    });
   },
 }));

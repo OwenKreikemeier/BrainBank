@@ -21,7 +21,10 @@ import {
   type Widget,
   type WidgetType,
 } from "../types";
+import { boxesOverlap, rotatedAabb, squaresOverlap } from "./coordinates";
+import { isValidNoteRect, isValidWidgetGeom } from "./noteValidity";
 import { useCanvasStore } from "../store/canvasStore";
+import { historyBatch } from "./history";
 import { useNotesStore } from "../store/notesStore";
 import { useUiStore } from "../store/uiStore";
 import { useWidgetsStore } from "../store/widgetsStore";
@@ -67,6 +70,12 @@ export interface NoteClipboardWidget {
 
 export interface NoteClipboard {
   notes: NoteClipboardNote[];
+  widgets: NoteClipboardWidget[];
+}
+
+/** Several notes and widgets copied together. */
+export interface SelectionClipboard {
+  notes: NoteClipboard[];
   widgets: NoteClipboardWidget[];
 }
 
@@ -228,8 +237,10 @@ export function pasteNoteClipboard(
     ];
   });
 
-  notes.importNotes(created);
-  useWidgetsStore.getState().importWidgets(createdWidgets);
+  historyBatch(() => {
+    notes.importNotes(created);
+    useWidgetsStore.getState().importWidgets(createdWidgets);
+  });
   return created.find((note) => note.id === idMap.get(rootSnap.id)) ?? created[0];
 }
 
@@ -266,9 +277,10 @@ export function copyWidget(widgetId: string): boolean {
  */
 export function pasteWidgetClipboard(
   clip: NoteClipboardWidget,
-  noteId: string
+  noteId: string,
+  offset = 0.5
 ): Widget {
-  const OFFSET = 0.5;
+  const OFFSET = offset;
   const width = Math.min(clip.width, INTERIOR_SPAN);
   const height = Math.min(clip.height, INTERIOR_SPAN - TITLE_BAR_CELLS);
   const x = Math.max(0, Math.min(clip.x + OFFSET, INTERIOR_SPAN - width));
@@ -297,6 +309,209 @@ export function pasteWidgetClipboard(
     flipH: clip.flipH,
     flipV: clip.flipV,
   });
+}
+
+function clipboardRoot(clip: NoteClipboard): NoteClipboardNote {
+  return clip.notes.find((note) => note.parentId === null) ?? clip.notes[0];
+}
+
+function ancestorIsSelected(noteId: string, selected: Set<string>): boolean {
+  const notes = useNotesStore.getState();
+  let current = notes.getNote(noteId);
+  const seen = new Set<string>();
+  while (current?.parentId) {
+    if (selected.has(current.parentId)) return true;
+    if (seen.has(current.parentId)) break;
+    seen.add(current.parentId);
+    current = notes.getNote(current.parentId);
+  }
+  return false;
+}
+
+/**
+ * Copy whatever is selected. One note or one widget keeps the existing
+ * paste behavior. Several items are stored together so one paste drops
+ * all of them.
+ */
+export function copyCurrentSelection(): boolean {
+  const ui = useUiStore.getState();
+  const selectedNotes = new Set(ui.selectedNoteIds);
+  const noteIds = ui.selectedNoteIds.filter(
+    (id) => !ancestorIsSelected(id, selectedNotes)
+  );
+  const trees: NoteClipboard[] = [];
+  for (const id of noteIds) {
+    const tree = captureNoteClipboard(id);
+    if (tree) trees.push(tree);
+  }
+  const coveredNotes = new Set<string>();
+  for (const tree of trees) {
+    for (const note of tree.notes) coveredNotes.add(note.id);
+  }
+  const widgets: NoteClipboardWidget[] = [];
+  for (const id of ui.selectedWidgetIds) {
+    const widget = useWidgetsStore.getState().getWidget(id);
+    if (!widget || coveredNotes.has(widget.noteId)) continue;
+    widgets.push(captureWidgetSnapshot(widget));
+  }
+  if (trees.length === 0 && widgets.length === 0) return false;
+  if (trees.length === 1 && widgets.length === 0) {
+    useUiStore.getState().setNoteClipboard(trees[0]);
+    return true;
+  }
+  if (trees.length === 0 && widgets.length === 1) {
+    useUiStore.getState().setWidgetClipboard(widgets[0]);
+    return true;
+  }
+  useUiStore.getState().setSelectionClipboard({ notes: trees, widgets });
+  return true;
+}
+
+function shiftIsLegal(
+  clip: SelectionClipboard,
+  parentId: string | null,
+  dx: number,
+  dy: number
+): boolean {
+  const planned = clip.notes.map((tree) => {
+    const root = clipboardRoot(tree);
+    return { x: root.x + dx, y: root.y + dy, size: root.size };
+  });
+  for (let i = 0; i < planned.length; i++) {
+    if (!isValidNoteRect(planned[i], parentId)) return false;
+    for (let j = 0; j < i; j++) {
+      if (squaresOverlap(planned[i], planned[j])) return false;
+    }
+  }
+  if (!parentId) return true;
+  for (const widget of clip.widgets) {
+    const geom = {
+      x: widget.x + dx,
+      y: widget.y + dy,
+      width: widget.width,
+      height: widget.height,
+      rotation: widget.rotation,
+    };
+    if (!isValidWidgetGeom(geom, parentId)) return false;
+    const aabb = rotatedAabb(geom.x, geom.y, geom.width, geom.height, geom.rotation);
+    for (const note of planned) {
+      if (
+        boxesOverlap(aabb, {
+          x: note.x,
+          y: note.y,
+          width: note.size,
+          height: note.size,
+        })
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function selectionBounds(clip: SelectionClipboard): {
+  width: number;
+  height: number;
+} | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const tree of clip.notes) {
+    const root = clipboardRoot(tree);
+    minX = Math.min(minX, root.x);
+    minY = Math.min(minY, root.y);
+    maxX = Math.max(maxX, root.x + root.size);
+    maxY = Math.max(maxY, root.y + root.size);
+  }
+  for (const widget of clip.widgets) {
+    const box = rotatedAabb(
+      widget.x,
+      widget.y,
+      widget.width,
+      widget.height,
+      widget.rotation
+    );
+    minX = Math.min(minX, box.x);
+    minY = Math.min(minY, box.y);
+    maxX = Math.max(maxX, box.x + box.width);
+    maxY = Math.max(maxY, box.y + box.height);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+function selectionShift(
+  clip: SelectionClipboard,
+  parentId: string | null
+): { dx: number; dy: number } | null {
+  const bounds = selectionBounds(clip);
+  if (!bounds) return null;
+  const candidates: Array<[number, number]> = [];
+  // Jump by the group's own size first so the copy clears the originals,
+  // then try smaller steps in case that jump lands on something else.
+  for (let n = 1; n <= 6; n++) {
+    candidates.push(
+      [bounds.width * n, 0],
+      [0, bounds.height * n],
+      [bounds.width * n, bounds.height * n],
+      [-bounds.width * n, 0],
+      [0, -bounds.height * n]
+    );
+  }
+  for (let step = 1; step <= 48; step++) {
+    candidates.push([step, 0], [0, step], [step, step], [-step, 0], [0, -step]);
+  }
+  for (const [dx, dy] of candidates) {
+    if (dx === 0 && dy === 0) continue;
+    if (shiftIsLegal(clip, parentId, dx, dy)) return { dx, dy };
+  }
+  return null;
+}
+
+/**
+ * Paste a copied group in one step, keeping the items' layout and sliding
+ * the group so it does not land on top of the originals.
+ */
+export function pasteSelectionClipboard(
+  clip: SelectionClipboard,
+  parentId: string | null
+): { noteIds: string[]; widgetIds: string[] } | null {
+  if (clip.notes.length === 0 && (clip.widgets.length === 0 || !parentId)) {
+    return null;
+  }
+  const shift = selectionShift(clip, parentId);
+  // No open spot that keeps every note off the originals and off each other.
+  if (!shift) return null;
+  const { dx, dy } = shift;
+  const noteIds: string[] = [];
+  const widgetIds: string[] = [];
+  historyBatch(() => {
+    for (const tree of clip.notes) {
+      const root = clipboardRoot(tree);
+      const created = pasteNoteClipboard(
+        tree,
+        parentId,
+        root.x + dx,
+        root.y + dy,
+        root.size
+      );
+      if (created) noteIds.push(created.id);
+    }
+    if (parentId) {
+      for (const widget of clip.widgets) {
+        const created = pasteWidgetClipboard(
+          { ...widget, x: widget.x + dx, y: widget.y + dy },
+          parentId,
+          0
+        );
+        widgetIds.push(created.id);
+      }
+    }
+  });
+  if (noteIds.length + widgetIds.length === 0) return null;
+  return { noteIds, widgetIds };
 }
 
 /** Note to copy from the current selection or open settings menu. */

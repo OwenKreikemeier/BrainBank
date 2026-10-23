@@ -26,6 +26,7 @@ import {
   type Note,
   type ScreenRect,
 } from "../../types";
+import { useCanvasStore } from "../../store/canvasStore";
 import { useNotesStore } from "../../store/notesStore";
 import { useWidgetsStore } from "../../store/widgetsStore";
 import { useUiStore } from "../../store/uiStore";
@@ -224,6 +225,28 @@ export function NoteView({ note, rect, interactive }: NoteViewProps) {
           </span>
         )}
       </div>
+
+      {isInteractive && selected && !isEditing && (
+        <div
+          data-note-interactive=""
+          data-selected="true"
+          {...dragHandlers}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            useCanvasStore.getState().enterNote(note.id, e.clientX, e.clientY);
+          }}
+          style={{
+            position: "absolute",
+            top: titleBarHeight,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            cursor: "grab",
+            zIndex: 1,
+          }}
+        />
+      )}
 
       {hostedWidgets.map((widget) => {
         const w = widget.width * innerCellPx;

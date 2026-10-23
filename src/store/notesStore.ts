@@ -26,6 +26,7 @@ import {
   type Note,
   type NoteType,
 } from "../types";
+import { historyBatch, recordNote, seedNotes } from "../lib/history";
 import { useSettingsStore } from "./settingsStore";
 import { useWidgetsStore } from "./widgetsStore";
 
@@ -153,6 +154,8 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
       version: s.version + 1,
     }));
 
+    seedNotes(survivors);
+
     // Persist repairs in the background.
     if (toDelete.length) void db.notes.bulkDelete(toDelete);
     if (toPersist.length) void db.notes.bulkPut(toPersist);
@@ -192,21 +195,25 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
 
     set((s) => ({ version: s.version + 1 }));
     void db.notes.add(note);
+    recordNote(note.id, note);
     return note;
   },
 
   importNotes(notes) {
     if (notes.length === 0) return;
-    const { byId, childrenByParent } = get();
-    for (const note of notes) {
-      byId.set(note.id, note);
-      const key = parentKey(note.parentId);
-      const list = childrenByParent.get(key) ?? [];
-      list.push(note.id);
-      childrenByParent.set(key, list);
-    }
-    set((s) => ({ version: s.version + 1 }));
-    void db.notes.bulkAdd(notes);
+    historyBatch(() => {
+      const { byId, childrenByParent } = get();
+      for (const note of notes) {
+        byId.set(note.id, note);
+        const key = parentKey(note.parentId);
+        const list = childrenByParent.get(key) ?? [];
+        list.push(note.id);
+        childrenByParent.set(key, list);
+        recordNote(note.id, note);
+      }
+      set((s) => ({ version: s.version + 1 }));
+      void db.notes.bulkAdd(notes);
+    });
   },
 
   moveNote(id, x, y) {
@@ -231,6 +238,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     if (!note) return;
     note.updatedAt = new Date();
     void db.notes.put(note);
+    recordNote(id, note);
   },
 
   previewNote(id, patch) {
@@ -257,6 +265,7 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
     Object.assign(note, patch, { updatedAt: new Date() });
     set((s) => ({ version: s.version + 1 }));
     void db.notes.put(note);
+    recordNote(id, note);
   },
 
   deleteNote(id) {
@@ -288,9 +297,12 @@ export const useNotesStore = create<NotesStore>((set, get) => ({
       );
     }
 
-    set((s) => ({ version: s.version + 1 }));
-    void db.notes.bulkDelete(removed);
-    useWidgetsStore.getState().deleteForNotes(removed);
+    historyBatch(() => {
+      for (const rid of removed) recordNote(rid, null);
+      set((s) => ({ version: s.version + 1 }));
+      void db.notes.bulkDelete(removed);
+      useWidgetsStore.getState().deleteForNotes(removed);
+    });
   },
 
   getNote(id) {

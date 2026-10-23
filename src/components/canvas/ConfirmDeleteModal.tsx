@@ -3,18 +3,19 @@
 // children. Shows how many nested notes will also be removed.
 // ---------------------------------------------------------------------------
 
-import { useNotesStore } from "../../store/notesStore";
+import { removeSelection } from "../../lib/selectionEdit";
 import { useUiStore } from "../../store/uiStore";
 
 export function ConfirmDeleteModal() {
   const confirm = useUiStore((s) => s.confirmDelete);
   const closeConfirmDelete = useUiStore((s) => s.closeConfirmDelete);
-  const deleteNote = useNotesStore((s) => s.deleteNote);
 
   if (!confirm) return null;
 
+  const many = confirm.noteIds.length > 1;
+
   function handleDelete() {
-    deleteNote(confirm!.noteId);
+    removeSelection(confirm!.noteIds, confirm!.widgetIds);
     closeConfirmDelete();
   }
 
@@ -45,14 +46,17 @@ export function ConfirmDeleteModal() {
           color: "rgba(255,255,255,0.9)",
         }}
       >
-        <h2 style={{ fontSize: 18, marginBottom: 10 }}>Delete this note?</h2>
+        <h2 style={{ fontSize: 18, marginBottom: 10 }}>
+          {many ? "Delete these notes?" : "Delete this note?"}
+        </h2>
         <p style={{ fontSize: 14, lineHeight: 1.5, color: "rgba(255,255,255,0.7)" }}>
-          This note contains{" "}
+          {many ? "These notes contain" : "This note contains"}{" "}
           <strong style={{ color: "white" }}>
             {confirm.descendantCount}
           </strong>{" "}
-          nested {confirm.descendantCount === 1 ? "note" : "notes"}. Deleting it
-          will permanently remove the note and everything inside it.
+          nested {confirm.descendantCount === 1 ? "note" : "notes"}. Deleting{" "}
+          {many ? "them" : "it"} will permanently remove the{" "}
+          {many ? "notes" : "note"} and everything inside.
         </p>
 
         <div

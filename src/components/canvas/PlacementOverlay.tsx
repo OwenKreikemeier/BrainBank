@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { useCanvasStore } from "../../store/canvasStore";
+import { useUiStore } from "../../store/uiStore";
 import {
   SELECTION_FILL,
   SELECTION_INVALID_STROKE,
@@ -33,6 +34,27 @@ export function PlacementOverlay() {
         border: `1.5px solid ${valid ? SELECTION_STROKE : SELECTION_INVALID_STROKE}`,
         pointerEvents: "none",
         zIndex: 3,
+      }}
+    />
+  );
+}
+
+/** Screen-space rectangle drawn while drag-selecting. */
+export function MarqueeOverlay() {
+  const rect = useUiStore((s) => s.marqueeRect);
+  if (!rect || rect.w < 1 || rect.h < 1) return null;
+  return (
+    <div
+      style={{
+        position: "fixed",
+        left: rect.x,
+        top: rect.y,
+        width: rect.w,
+        height: rect.h,
+        background: SELECTION_FILL,
+        border: `1.5px solid ${SELECTION_STROKE}`,
+        pointerEvents: "none",
+        zIndex: 4,
       }}
     />
   );

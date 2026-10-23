@@ -7,7 +7,12 @@
 // ---------------------------------------------------------------------------
 
 import { create } from "zustand";
-import type { NoteClipboard, NoteClipboardWidget } from "../lib/noteClipboard";
+import type {
+  NoteClipboard,
+  NoteClipboardWidget,
+  SelectionClipboard,
+} from "../lib/noteClipboard";
+import type { ScreenRect } from "../types";
 import { useNotesStore } from "./notesStore";
 import { useWidgetsStore } from "./widgetsStore";
 
@@ -18,7 +23,8 @@ export interface ContextMenuState {
 }
 
 export interface ConfirmDeleteState {
-  noteId: string;
+  noteIds: string[];
+  widgetIds: string[];
   descendantCount: number;
 }
 
@@ -49,6 +55,12 @@ interface UiStore {
   noteClipboard: NoteClipboard | null;
   /** Copied single widget (shape / text / image), or null */
   widgetClipboard: NoteClipboardWidget | null;
+  /** Copied group of notes and widgets, or null */
+  selectionClipboard: SelectionClipboard | null;
+  /** Drag-a-box selection mode */
+  marqueeActive: boolean;
+  /** Screen rectangle of the box currently being dragged, or null */
+  marqueeRect: ScreenRect | null;
   /** Whether the shape gallery is open (rises above the tool tray) */
   shapePickerOpen: boolean;
   /** Shape drawn by the next "shape" placement */
@@ -68,11 +80,15 @@ interface UiStore {
   selectNote: (id: string, additive: boolean) => void;
   selectWidget: (id: string, additive: boolean) => void;
   clearSelection: () => void;
+  setSelection: (noteIds: string[], widgetIds: string[]) => void;
   pruneSelection: (frameId: string | null) => void;
   setSelectionInvalid: (invalid: boolean) => void;
   setToolMenuOpen: (open: boolean) => void;
   setNoteClipboard: (clip: NoteClipboard | null) => void;
   setWidgetClipboard: (clip: NoteClipboardWidget | null) => void;
+  setSelectionClipboard: (clip: SelectionClipboard | null) => void;
+  setMarqueeActive: (active: boolean) => void;
+  setMarqueeRect: (rect: ScreenRect | null) => void;
   setShapePickerOpen: (open: boolean) => void;
   setPlacementShape: (shape: string) => void;
   setSearchOpen: (open: boolean) => void;
@@ -96,6 +112,9 @@ export const useUiStore = create<UiStore>((set, get) => ({
   toolMenuOpen: false,
   noteClipboard: null,
   widgetClipboard: null,
+  selectionClipboard: null,
+  marqueeActive: false,
+  marqueeRect: null,
   shapePickerOpen: false,
   placementShape: "rectangle",
   searchOpen: false,
@@ -185,6 +204,14 @@ export const useUiStore = create<UiStore>((set, get) => ({
       selectionInvalid: false,
     });
   },
+  setSelection(noteIds, widgetIds) {
+    set({
+      selectedNoteIds: noteIds,
+      selectedWidgetIds: widgetIds,
+      selectedWidgetId: widgetIds[widgetIds.length - 1] ?? null,
+      selectionInvalid: false,
+    });
+  },
   pruneSelection(frameId) {
     const notes = useNotesStore.getState();
     const widgets = useWidgetsStore.getState();
@@ -215,10 +242,31 @@ export const useUiStore = create<UiStore>((set, get) => ({
   // Copying a note replaces a copied widget and vice versa, so Ctrl+V always
   // pastes whichever was copied last.
   setNoteClipboard(clip) {
-    set({ noteClipboard: clip, widgetClipboard: clip ? null : get().widgetClipboard });
+    set({
+      noteClipboard: clip,
+      widgetClipboard: clip ? null : get().widgetClipboard,
+      selectionClipboard: clip ? null : get().selectionClipboard,
+    });
   },
   setWidgetClipboard(clip) {
-    set({ widgetClipboard: clip, noteClipboard: clip ? null : get().noteClipboard });
+    set({
+      widgetClipboard: clip,
+      noteClipboard: clip ? null : get().noteClipboard,
+      selectionClipboard: clip ? null : get().selectionClipboard,
+    });
+  },
+  setSelectionClipboard(clip) {
+    set({
+      selectionClipboard: clip,
+      noteClipboard: clip ? null : get().noteClipboard,
+      widgetClipboard: clip ? null : get().widgetClipboard,
+    });
+  },
+  setMarqueeActive(active) {
+    set({ marqueeActive: active, marqueeRect: active ? get().marqueeRect : null });
+  },
+  setMarqueeRect(rect) {
+    set({ marqueeRect: rect });
   },
   setShapePickerOpen(open) {
     set({ shapePickerOpen: open });

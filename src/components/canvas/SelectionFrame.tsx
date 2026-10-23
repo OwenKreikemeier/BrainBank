@@ -8,7 +8,7 @@ import { useNotesStore } from "../../store/notesStore";
 import { useWidgetsStore } from "../../store/widgetsStore";
 import { useUiStore } from "../../store/uiStore";
 import { cellPxFor, cellToScreen } from "../../lib/coordinates";
-import { captureSelection, selectionAabb } from "../../lib/groupOps";
+import { beginGroupDrag, captureSelection, selectionAabb } from "../../lib/groupOps";
 import { useGroupScale } from "../../hooks/useGroupScale";
 import type { Corner } from "../../hooks/useNoteResize";
 import { SELECTION_INVALID_STROKE, SELECTION_STROKE } from "../../types";
@@ -71,6 +71,37 @@ export function SelectionFrame() {
         zIndex: 6,
       }}
     >
+      <div
+        data-selection-interactive=""
+        data-object-handle=""
+        title="Drag to move"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          e.preventDefault();
+          beginGroupDrag(e.clientX, e.clientY, e.pointerId);
+        }}
+        style={{
+          position: "absolute",
+          top: -18,
+          left: 0,
+          right: 0,
+          height: 14,
+          cursor: "grab",
+          pointerEvents: "auto",
+          zIndex: 2,
+        }}
+      >
+        <div
+          style={{
+            width: 36,
+            height: 4,
+            borderRadius: 2,
+            background: stroke,
+            margin: "5px auto 0",
+          }}
+        />
+      </div>
       {CORNERS.map((corner) => (
         <div
           key={corner}

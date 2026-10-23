@@ -6,7 +6,8 @@
 // ---------------------------------------------------------------------------
 
 import { MIN_NOTE_CELLS, MIN_WIDGET_CELLS } from "../types";
-import { rotatedAabb, type CellBox } from "./coordinates";
+import { cellPxFor, rotatedAabb, squaresOverlap, type CellBox } from "./coordinates";
+import { historyBatch } from "./history";
 import { isValidNoteRect, isValidWidgetGeom } from "./noteValidity";
 import { useNotesStore } from "../store/notesStore";
 import { useWidgetsStore } from "../store/widgetsStore";
@@ -170,6 +171,7 @@ export function groupIsValid(snap: GroupSnap, snapNotes = false): boolean {
   const widgets = useWidgetsStore.getState();
   const exclude = excludeIds(snap);
 
+  const placed: Array<{ x: number; y: number; size: number }> = [];
   for (const n of snap.notes) {
     const live = notes.getNote(n.id);
     if (!live) return false;
@@ -180,6 +182,10 @@ export function groupIsValid(snap: GroupSnap, snapNotes = false): boolean {
           size: Math.max(MIN_NOTE_CELLS, Math.round(live.size)),
         }
       : { x: live.x, y: live.y, size: live.size };
+    // Co-selected notes are ignored by the sibling check, so compare the
+    // positions they would actually land on against each other.
+    if (placed.some((other) => squaresOverlap(square, other))) return false;
+    placed.push(square);
     if (!isValidNoteRect(square, live.parentId, exclude.notes, exclude.widgets)) {
       return false;
     }
@@ -223,33 +229,94 @@ export function persistGroup(snap: GroupSnap, snapNotes: boolean) {
   const notes = useNotesStore.getState();
   const widgets = useWidgetsStore.getState();
 
-  if (snapNotes) {
-    const exclude = excludeIds(snap);
-    for (const n of snap.notes) {
-      const live = notes.getNote(n.id);
-      if (!live) continue;
-      const rounded = {
-        x: Math.round(live.x),
-        y: Math.round(live.y),
-        size: Math.max(MIN_NOTE_CELLS, Math.round(live.size)),
-      };
-      if (isValidNoteRect(rounded, live.parentId, exclude.notes, exclude.widgets)) {
-        notes.resizeNote(n.id, rounded.x, rounded.y, rounded.size);
-      } else if (
-        !isValidNoteRect(
-          { x: live.x, y: live.y, size: live.size },
-          live.parentId,
-          exclude.notes,
-          exclude.widgets
-        )
-      ) {
-        notes.resizeNote(n.id, n.x, n.y, n.size);
-      }
-    }
+  if (snapNotes && !groupIsValid(snap, true)) {
+    revertGroup(snap);
+    return;
   }
 
-  for (const n of snap.notes) notes.persistNote(n.id);
-  for (const w of snap.widgets) widgets.persistWidget(w.id);
+  historyBatch(() => {
+    if (snapNotes) {
+      for (const n of snap.notes) {
+        const live = notes.getNote(n.id);
+        if (!live) continue;
+        notes.resizeNote(
+          n.id,
+          Math.round(live.x),
+          Math.round(live.y),
+          Math.max(MIN_NOTE_CELLS, Math.round(live.size))
+        );
+      }
+    }
+
+    for (const n of snap.notes) notes.persistNote(n.id);
+    for (const w of snap.widgets) widgets.persistWidget(w.id);
+  });
+}
+
+interface ActiveGroupDrag {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  snap: GroupSnap;
+  moved: boolean;
+}
+
+let activeDrag: ActiveGroupDrag | null = null;
+
+function groupPointerMove(e: PointerEvent) {
+  const st = activeDrag;
+  if (!st || e.pointerId !== st.pointerId) return;
+  const cellPx = cellPxFor(useCanvasStore.getState().zoom);
+  const dx = (e.clientX - st.startX) / cellPx;
+  const dy = (e.clientY - st.startY) / cellPx;
+  if (dx !== 0 || dy !== 0) st.moved = true;
+  applyGroupTranslate(st.snap, dx, dy);
+  useUiStore.getState().setSelectionInvalid(groupHasCollision(st.snap));
+}
+
+function groupPointerUp(e: PointerEvent) {
+  const st = activeDrag;
+  if (!st || e.pointerId !== st.pointerId) return;
+  window.removeEventListener("pointermove", groupPointerMove);
+  window.removeEventListener("pointerup", groupPointerUp);
+  window.removeEventListener("pointercancel", groupPointerUp);
+  activeDrag = null;
+
+  const ui = useUiStore.getState();
+  ui.setLiftedNotes([]);
+  if (!st.moved || groupCount(st.snap) === 0) {
+    ui.setSelectionInvalid(false);
+    return;
+  }
+  // One illegal note or widget sends the entire selection back.
+  if (!groupIsValid(st.snap, true)) {
+    revertGroup(st.snap);
+    ui.setSelectionInvalid(false);
+    return;
+  }
+  persistGroup(st.snap, true);
+  ui.setSelectionInvalid(false);
+}
+
+/** Move every selected note and widget together. An illegal drop reverts all of them. */
+export function beginGroupDrag(clientX: number, clientY: number, pointerId: number) {
+  if (activeDrag) return false;
+  const snap = captureSelection();
+  if (groupCount(snap) === 0) return false;
+  activeDrag = {
+    pointerId,
+    startX: clientX,
+    startY: clientY,
+    snap,
+    moved: false,
+  };
+  const ui = useUiStore.getState();
+  ui.setLiftedNotes(snap.notes.map((n) => n.id));
+  ui.setSelectionInvalid(false);
+  window.addEventListener("pointermove", groupPointerMove);
+  window.addEventListener("pointerup", groupPointerUp);
+  window.addEventListener("pointercancel", groupPointerUp);
+  return true;
 }
 
 export function scaleFromCorner(

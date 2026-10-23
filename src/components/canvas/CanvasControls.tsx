@@ -14,7 +14,7 @@ import { useNotesStore } from "../../store/notesStore";
 import { useSettingsStore } from "../../store/settingsStore";
 import { useUiStore } from "../../store/uiStore";
 import { useUpdateStore } from "../../store/updateStore";
-import { beginPastePlacement } from "../../lib/noteClipboard";
+import { beginPastePlacement, pasteSelectionClipboard } from "../../lib/noteClipboard";
 import {
   DEFAULT_TITLE_COLOR,
   DEFAULT_TITLE_FONT,
@@ -33,6 +33,8 @@ export function CanvasControls() {
   const toolMenuOpen = useUiStore((s) => s.toolMenuOpen);
   const setToolMenuOpen = useUiStore((s) => s.setToolMenuOpen);
   const hasNoteClipboard = useUiStore((s) => s.noteClipboard !== null);
+  const hasSelectionClipboard = useUiStore((s) => s.selectionClipboard !== null);
+  const marqueeActive = useUiStore((s) => s.marqueeActive);
   const searchOpen = useUiStore((s) => s.searchOpen);
   const notesVersion = useNotesStore((s) => s.version);
   const theme = useSettingsStore((s) => s.theme);
@@ -45,32 +47,66 @@ export function CanvasControls() {
   const insideNote = frameId !== null;
 
   function togglePlus() {
+    const ui = useUiStore.getState();
     if (placementActive) {
       setPlacementActive(false);
       setToolMenuOpen(false);
-      useUiStore.getState().setShapePickerOpen(false);
+      ui.setShapePickerOpen(false);
       return;
     }
-    if (!toolMenuOpen) useUiStore.getState().setShapePickerOpen(false);
+    if (ui.marqueeActive) {
+      ui.setMarqueeActive(false);
+      setToolMenuOpen(false);
+      return;
+    }
+    if (!toolMenuOpen) ui.setShapePickerOpen(false);
     setToolMenuOpen(!toolMenuOpen);
   }
 
   function pickTool(kind: PlacementKind) {
     if ((kind === "text" || kind === "image") && !insideNote) return;
+    const ui = useUiStore.getState();
     setToolMenuOpen(false);
-    useUiStore.getState().setShapePickerOpen(false);
-    useUiStore.getState().setSelectedWidget(null);
+    ui.setShapePickerOpen(false);
+    ui.setMarqueeActive(false);
+    ui.setSelectedWidget(null);
     setPlacementActive(true, kind);
+  }
+
+  function pickMarquee() {
+    const ui = useUiStore.getState();
+    const next = !ui.marqueeActive;
+    setToolMenuOpen(false);
+    ui.setShapePickerOpen(false);
+    setPlacementActive(false);
+    ui.setMarqueeActive(next);
+  }
+
+  function pasteCopied() {
+    const ui = useUiStore.getState();
+    const group = ui.selectionClipboard;
+    if (group) {
+      const created = pasteSelectionClipboard(group, frameId);
+      if (created) ui.setSelection(created.noteIds, created.widgetIds);
+      ui.setToolMenuOpen(false);
+      ui.setMarqueeActive(false);
+      return;
+    }
+    beginPastePlacement();
   }
 
   function pickShapeTool() {
     if (!insideNote) return;
+    const ui = useUiStore.getState();
     setToolMenuOpen(false);
-    useUiStore.getState().setSelectedWidget(null);
-    useUiStore.getState().setShapePickerOpen(true);
+    ui.setMarqueeActive(false);
+    ui.setSelectedWidget(null);
+    ui.setShapePickerOpen(true);
   }
 
-  const hint = placementActive
+  const hint = marqueeActive
+    ? "Drag a box around items to select them · Esc to cancel"
+    : placementActive
     ? placementKind === "text"
       ? "Drag to draw a text block · Esc to cancel"
       : placementKind === "image"
@@ -207,13 +243,17 @@ export function CanvasControls() {
 
         <ToolTray
           light={light}
-          open={toolMenuOpen && !placementActive}
+          open={toolMenuOpen && !placementActive && !marqueeActive}
           insideNote={insideNote}
           hasNoteClipboard={hasNoteClipboard}
+          hasSelectionClipboard={hasSelectionClipboard}
           placementActive={placementActive}
+          marqueeActive={marqueeActive}
           onToggle={togglePlus}
           onPick={pickTool}
           onPickShape={pickShapeTool}
+          onPickMarquee={pickMarquee}
+          onPaste={pasteCopied}
         />
       </div>
     </div>
@@ -231,21 +271,37 @@ function ToolTray({
   open,
   insideNote,
   hasNoteClipboard,
+  hasSelectionClipboard,
   placementActive,
+  marqueeActive,
   onToggle,
   onPick,
   onPickShape,
+  onPickMarquee,
+  onPaste,
 }: {
   light: boolean;
   open: boolean;
   insideNote: boolean;
   hasNoteClipboard: boolean;
+  hasSelectionClipboard: boolean;
   placementActive: boolean;
+  marqueeActive: boolean;
   onToggle: () => void;
   onPick: (kind: PlacementKind) => void;
   onPickShape: () => void;
+  onPickMarquee: () => void;
+  onPaste: () => void;
 }) {
+  const armed = placementActive || marqueeActive;
   const tools = [
+    {
+      id: "select",
+      symbol: <SelectGlyph />,
+      label: "Select with a box",
+      disabled: false,
+      onClick: onPickMarquee,
+    },
     {
       id: "note",
       symbol: "▢" as React.ReactNode,
@@ -253,13 +309,13 @@ function ToolTray({
       disabled: false,
       onClick: () => onPick("note"),
     },
-    hasNoteClipboard
+    hasNoteClipboard || hasSelectionClipboard
       ? {
           id: "paste",
           symbol: <PasteGlyph />,
-          label: "Paste note",
+          label: hasSelectionClipboard ? "Paste selection" : "Paste note",
           disabled: false,
-          onClick: () => beginPastePlacement(),
+          onClick: onPaste,
         }
       : null,
     {
@@ -326,11 +382,11 @@ function ToolTray({
       })}
       <button
         onClick={onToggle}
-        title={placementActive ? "Cancel" : open ? "Close tools" : "Add"}
-        aria-label={placementActive ? "Cancel" : open ? "Close tools" : "Add"}
+        title={armed ? "Cancel" : open ? "Close tools" : "Add"}
+        aria-label={armed ? "Cancel" : open ? "Close tools" : "Add"}
         aria-expanded={open}
         style={{
-          ...placeButtonStyle(light, placementActive || open),
+          ...placeButtonStyle(light, armed || open),
           position: "relative",
           zIndex: 2,
         }}
@@ -338,7 +394,7 @@ function ToolTray({
         <span
           style={{
             display: "flex",
-            transform: placementActive || open ? "rotate(-45deg)" : "rotate(0deg)",
+            transform: armed || open ? "rotate(-45deg)" : "rotate(0deg)",
             transition: `transform ${TOOL_EASE}`,
           }}
         >
@@ -420,6 +476,23 @@ function SettingsGlyph() {
     >
       <circle cx="12" cy="12" r="3" />
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09A1.65 1.65 0 0 0 19.4 15z" />
+    </svg>
+  );
+}
+
+function SelectGlyph() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <rect x="4" y="4" width="16" height="16" rx="1.5" strokeDasharray="3.2 2.2" />
     </svg>
   );
 }

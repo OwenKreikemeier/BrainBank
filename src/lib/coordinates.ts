@@ -202,6 +202,11 @@ export function pointInRect(px: number, py: number, r: ScreenRect): boolean {
   return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 }
 
+/** True when two screen rectangles overlap by any amount. */
+export function screenRectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
 /** How much of the viewport a screen rect covers (0–1 by area). */
 export function viewportCoverage(
   rect: ScreenRect,

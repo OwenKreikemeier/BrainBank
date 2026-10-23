@@ -16,17 +16,18 @@ import { useCanvasStore } from "../store/canvasStore";
 import { useNotesStore } from "../store/notesStore";
 import { useWidgetsStore } from "../store/widgetsStore";
 import { useUiStore } from "../store/uiStore";
-import { MIN_WIDGET_CELLS, ZOOM_SENSITIVITY, isWidgetPlacement } from "../types";
-import { screenToCell, snapSquare, liveSquare, liveRect, noteScreenRect, pointInRect } from "../lib/coordinates";
+import { MIN_WIDGET_CELLS, ZOOM_SENSITIVITY, isWidgetPlacement, type ScreenRect } from "../types";
+import { screenToCell, snapSquare, liveSquare, liveRect, noteScreenRect, pointInRect, screenRectsOverlap, rotatedAabb, cellPxFor } from "../lib/coordinates";
 import { isValidNoteRect, isValidWidgetGeom } from "../lib/noteValidity";
+import { redo, undo } from "../lib/history";
 import {
   beginPastePlacement,
-  copyNote,
-  copyWidget,
-  noteIdForCopy,
+  copyCurrentSelection,
   pasteNoteClipboard,
+  pasteSelectionClipboard,
   pasteWidgetClipboard,
 } from "../lib/noteClipboard";
+import { deleteCurrentSelection } from "../lib/selectionEdit";
 import {
   DEFAULT_SHAPE_FILL,
   DEFAULT_SHAPE_STROKE,
@@ -62,6 +63,32 @@ function isSelectAndPanTarget(target: EventTarget | null): boolean {
   return target.closest("[data-selected='true']") === null;
 }
 
+function isMarqueeBlocked(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target.closest(
+      "[data-hud], [data-object-handle], [data-selection-interactive]"
+    )
+  ) {
+    return true;
+  }
+  return target.closest("input, textarea, [contenteditable='true']") !== null;
+}
+
+function normalizeScreenRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): ScreenRect {
+  return {
+    x: Math.min(x0, x1),
+    y: Math.min(y0, y1),
+    w: Math.abs(x1 - x0),
+    h: Math.abs(y1 - y0),
+  };
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.tagName === "TEXTAREA" || target.tagName === "INPUT") return true;
@@ -72,6 +99,9 @@ export function useCanvasNavigation(
   viewportRef: React.RefObject<HTMLElement | null>
 ) {
   const isPanning = useRef(false);
+  const isMarquee = useRef(false);
+  const marqueeAdditive = useRef(false);
+  const marqueeOrigin = useRef({ x: 0, y: 0 });
   const isPanPending = useRef(false);
   const panFromObject = useRef(false);
   const isPlacing = useRef(false);
@@ -133,8 +163,105 @@ export function useCanvasNavigation(
       ev.stopPropagation();
     }
 
+    function itemsTouching(rect: ScreenRect): { noteIds: string[]; widgetIds: string[] } {
+      const { pan, zoom, frameId } = canvas();
+      const noteIds: string[] = [];
+      for (const note of notes().getChildren(frameId)) {
+        if (screenRectsOverlap(rect, noteScreenRect(note, pan, zoom))) {
+          noteIds.push(note.id);
+        }
+      }
+      const widgetIds: string[] = [];
+      if (frameId) {
+        const cellPx = cellPxFor(zoom);
+        for (const widget of widgets().getForNote(frameId)) {
+          const aabb = rotatedAabb(
+            widget.x,
+            widget.y,
+            widget.width,
+            widget.height,
+            widget.rotation ?? 0
+          );
+          const screen: ScreenRect = {
+            x: pan.x + aabb.x * cellPx,
+            y: pan.y + aabb.y * cellPx,
+            w: aabb.width * cellPx,
+            h: aabb.height * cellPx,
+          };
+          if (screenRectsOverlap(rect, screen)) widgetIds.push(widget.id);
+        }
+      }
+      return { noteIds, widgetIds };
+    }
+
+    function itemAtPoint(x: number, y: number): { noteIds: string[]; widgetIds: string[] } {
+      const { pan, zoom, frameId } = canvas();
+      if (frameId) {
+        const cellPx = cellPxFor(zoom);
+        const stacked = widgets()
+          .getForNote(frameId)
+          .slice()
+          .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0));
+        for (const widget of stacked) {
+          const aabb = rotatedAabb(
+            widget.x,
+            widget.y,
+            widget.width,
+            widget.height,
+            widget.rotation ?? 0
+          );
+          const screen: ScreenRect = {
+            x: pan.x + aabb.x * cellPx,
+            y: pan.y + aabb.y * cellPx,
+            w: aabb.width * cellPx,
+            h: aabb.height * cellPx,
+          };
+          if (pointInRect(x, y, screen)) return { noteIds: [], widgetIds: [widget.id] };
+        }
+      }
+      for (const note of notes().getChildren(frameId)) {
+        if (pointInRect(x, y, noteScreenRect(note, pan, zoom))) {
+          return { noteIds: [note.id], widgetIds: [] };
+        }
+      }
+      return { noteIds: [], widgetIds: [] };
+    }
+
+    function commitMarquee(hit: { noteIds: string[]; widgetIds: string[] }, additive: boolean, toggle: boolean) {
+      if (!additive) {
+        if (hit.noteIds.length + hit.widgetIds.length === 0) ui().clearSelection();
+        else ui().setSelection(hit.noteIds, hit.widgetIds);
+        return;
+      }
+      const noteIds = new Set(ui().selectedNoteIds);
+      const widgetIds = new Set(ui().selectedWidgetIds);
+      for (const id of hit.noteIds) {
+        if (toggle && noteIds.has(id)) noteIds.delete(id);
+        else noteIds.add(id);
+      }
+      for (const id of hit.widgetIds) {
+        if (toggle && widgetIds.has(id)) widgetIds.delete(id);
+        else widgetIds.add(id);
+      }
+      ui().setSelection([...noteIds], [...widgetIds]);
+    }
+
     function onPointerDown(e: PointerEvent) {
       if (e.button !== 0) return;
+      if (ui().marqueeActive && !isMarqueeBlocked(e.target)) {
+        e.stopPropagation();
+        e.preventDefault();
+        isMarquee.current = true;
+        marqueeAdditive.current = e.shiftKey;
+        marqueeOrigin.current = { x: e.clientX, y: e.clientY };
+        ui().setMarqueeRect(null);
+        try {
+          viewport.setPointerCapture(e.pointerId);
+        } catch {
+          // Untrusted pointers can throw; the box still tracks bubbled moves.
+        }
+        return;
+      }
       // Selecting an object and dragging should still navigate. Capture waits
       // until the pointer actually moves so a plain click can focus text or
       // open an image.
@@ -174,6 +301,13 @@ export function useCanvasNavigation(
     }
 
     function onPointerMove(e: PointerEvent) {
+      if (isMarquee.current) {
+        const origin = marqueeOrigin.current;
+        ui().setMarqueeRect(
+          normalizeScreenRect(origin.x, origin.y, e.clientX, e.clientY)
+        );
+        return;
+      }
       if (isPlacing.current) {
         updatePlacementPreview(e.clientX, e.clientY);
         return;
@@ -214,6 +348,23 @@ export function useCanvasNavigation(
         viewport.releasePointerCapture(e.pointerId);
       } catch {
         // capture was never taken or already released
+      }
+
+      if (isMarquee.current) {
+        isMarquee.current = false;
+        const origin = marqueeOrigin.current;
+        const rect = normalizeScreenRect(origin.x, origin.y, e.clientX, e.clientY);
+        ui().setMarqueeRect(null);
+        const dragged = rect.w >= 4 || rect.h >= 4;
+        const hit = dragged
+          ? itemsTouching(rect)
+          : itemAtPoint(e.clientX, e.clientY);
+        commitMarquee(hit, marqueeAdditive.current, !dragged);
+        // One selection, then leave the mode so the next drag can move or pan.
+        if (hit.noteIds.length + hit.widgetIds.length > 0) {
+          ui().setMarqueeActive(false);
+        }
+        return;
       }
 
       if (isPlacing.current) {
@@ -332,12 +483,20 @@ export function useCanvasNavigation(
     function onKeyDown(e: KeyboardEvent) {
       if (ui().editingNoteId || ui().editingWidgetId) return;
       if (e.key === "Escape") {
+        if (ui().confirmDelete) {
+          ui().closeConfirmDelete();
+          return;
+        }
         if (ui().searchOpen) {
           ui().setSearchOpen(false);
           return;
         }
         if (canvas().placementActive) {
           canvas().setPlacementActive(false);
+          return;
+        }
+        if (ui().marqueeActive) {
+          ui().setMarqueeActive(false);
           return;
         }
         if (ui().shapePickerOpen) {
@@ -358,17 +517,29 @@ export function useCanvasNavigation(
         return;
       }
 
-      if (e.key === "Delete") {
-        const target = e.target;
-        if (isEditableTarget(target)) {
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (isEditableTarget(e.target)) return;
+        if (ui().settingsOpen) return;
+        e.preventDefault();
+        if (ui().confirmDelete) return;
+        deleteCurrentSelection();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" || key === "y") {
+          if (isEditableTarget(e.target) || ui().settingsOpen || ui().confirmDelete) {
+            return;
+          }
+          e.preventDefault();
+          const redoStep = key === "y" || e.shiftKey;
+          if (redoStep) redo();
+          else undo();
+          ui().pruneSelection(canvas().frameId);
+          ui().closeContextMenu();
           return;
         }
-        const ids = ui().selectedWidgetIds;
-        if (ids.length > 0) {
-          for (const id of ids) widgets().deleteWidget(id);
-          ui().clearSelection();
-        }
-        return;
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
@@ -376,21 +547,17 @@ export function useCanvasNavigation(
         if (ui().settingsOpen || ui().confirmDelete) return;
         const key = e.key.toLowerCase();
         if (key === "c") {
-          // A single selected widget (shape / text / image) wins; otherwise
-          // fall back to copying the selected note.
-          const widgetIds = ui().selectedWidgetIds;
-          if (widgetIds.length === 1 && ui().selectedNoteIds.length === 0) {
-            e.preventDefault();
-            copyWidget(widgetIds[0]);
-            return;
-          }
-          const noteId = noteIdForCopy();
-          if (!noteId) return;
-          e.preventDefault();
-          copyNote(noteId);
+          if (copyCurrentSelection()) e.preventDefault();
           return;
         }
         if (key === "v") {
+          const group = ui().selectionClipboard;
+          if (group) {
+            e.preventDefault();
+            const created = pasteSelectionClipboard(group, canvas().frameId);
+            if (created) ui().setSelection(created.noteIds, created.widgetIds);
+            return;
+          }
           const widgetClip = ui().widgetClipboard;
           if (widgetClip) {
             const frameId = canvas().frameId;

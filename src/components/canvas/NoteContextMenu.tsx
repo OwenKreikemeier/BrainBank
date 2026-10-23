@@ -79,7 +79,11 @@ export function NoteContextMenu() {
     const count = countDescendants(menu!.noteId);
     closeContextMenu();
     if (count > 0) {
-      openConfirmDelete({ noteId: menu!.noteId, descendantCount: count });
+      openConfirmDelete({
+        noteIds: [menu!.noteId],
+        widgetIds: [],
+        descendantCount: count,
+      });
     } else {
       deleteNote(menu!.noteId);
     }
