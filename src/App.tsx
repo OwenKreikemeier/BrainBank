@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // App — root component
 // ---------------------------------------------------------------------------
-// Mounts the InfiniteCanvas. The desktop app opens on a white field, fades
-// the wordmark in, then fades that field away to reveal the canvas.
+// Mounts the InfiniteCanvas. The desktop app opens on a field that matches
+// the theme, zooms the wordmark in, then fades that field away.
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";

@@ -32,6 +32,14 @@ html, body, #root {
   padding: 0 1px;
 }
 
+.bb-rich a {
+  color: #2f6fed;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 .bb-rich[data-empty="true"]::before {
   content: attr(data-placeholder);
   color: currentColor;

@@ -1,19 +1,21 @@
 // ---------------------------------------------------------------------------
 // SplashScreen — desktop launch screen
 // ---------------------------------------------------------------------------
-// The field is white from the first paint. Only the wordmark fades in, rising
-// a little as it appears. After a short hold, the logo and the white field
-// fade out together and the canvas underneath is revealed.
+// The field matches the chosen theme from the first paint: white in light
+// mode, black in dark mode. The wordmark zooms in, holds, then the logo and
+// the field fade out together to reveal the canvas.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useRef, useState } from "react";
 import logo from "../assets/BrainBank_logo5-cutout.png";
+import { useSettingsStore } from "../store/settingsStore";
 
-const FADE_MS = 700;
+const ZOOM_MS = 700;
 const HOLD_MS = 1500;
-const RISE_PX = 22;
+const FADE_MS = 420;
 
 export function SplashScreen({ onDone }: { onDone: () => void }) {
+  const theme = useSettingsStore((s) => s.theme);
   const [logoIn, setLogoIn] = useState(false);
   const [closing, setClosing] = useState(false);
   const onDoneRef = useRef(onDone);
@@ -23,15 +25,19 @@ export function SplashScreen({ onDone }: { onDone: () => void }) {
     const frame = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => setLogoIn(true));
     });
-    const closeTimer = window.setTimeout(() => setClosing(true), FADE_MS + HOLD_MS);
+    const closeTimer = window.setTimeout(() => setClosing(true), ZOOM_MS + HOLD_MS);
     const doneTimer = window.setTimeout(
       () => onDoneRef.current(),
-      FADE_MS + HOLD_MS + FADE_MS + 80
+      ZOOM_MS + HOLD_MS + FADE_MS + 40
     );
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(closeTimer);
       window.clearTimeout(doneTimer);
+      document.documentElement.style.background = "";
+      document.body.style.background = "";
+      const root = document.getElementById("root");
+      if (root) root.style.background = "";
     };
   }, []);
 
@@ -50,7 +56,7 @@ export function SplashScreen({ onDone }: { onDone: () => void }) {
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "#ffffff",
+        background: theme === "light" ? "#ffffff" : "#000000",
         opacity: closing ? 0 : 1,
         transition: closing ? `opacity ${FADE_MS}ms ease` : "none",
         pointerEvents: closing ? "none" : "auto",
@@ -65,8 +71,8 @@ export function SplashScreen({ onDone }: { onDone: () => void }) {
           height: "auto",
           userSelect: "none",
           opacity: logoIn ? 1 : 0,
-          transform: logoIn ? "translateY(0)" : `translateY(${RISE_PX}px)`,
-          transition: `opacity ${FADE_MS}ms ease, transform ${FADE_MS}ms ease`,
+          transform: logoIn ? "scale(1)" : "scale(0.62)",
+          transition: `opacity ${ZOOM_MS}ms ease-out, transform ${ZOOM_MS}ms ease-out`,
         }}
       />
     </div>

@@ -5,8 +5,10 @@
 import { useEffect, useRef } from "react";
 import {
   applyFormat,
+  autolinkEditor,
   contentToHtml,
   htmlToStored,
+  openExternal,
   placeCaretAtEnd,
   plainText,
 } from "../../lib/richText";
@@ -99,7 +101,7 @@ export function RichTextEditor({
   }, [caretAtEnd]);
 
   function markupCount(html: string): number {
-    return (html.match(/<(b|u|mark)\b/gi) || []).length;
+    return (html.match(/<(b|u|mark|a)\b|data-bb-plain/gi) || []).length;
   }
 
 function persistLive() {
@@ -181,20 +183,41 @@ function persistLive() {
         }
         if (ref.current) {
           ref.current.dataset.empty = plainText(ref.current.innerText).trim() ? "false" : "true";
+          if (inputType === "insertText") autolinkEditor(ref.current, "completed");
+          if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
+            autolinkEditor(ref.current, "all");
+          }
         }
         persistLive();
+      }}
+      onClick={(e) => {
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const anchor = target.closest("a");
+        if (!anchor || !ref.current?.contains(anchor)) return;
+        e.preventDefault();
+        // While typing, a plain click moves the caret. Ctrl+click follows
+        // the link. Outside the editor, a click opens it.
+        if (editing && !(e.ctrlKey || e.metaKey)) return;
+        if (e.detail > 1) return;
+        e.stopPropagation();
+        void openExternal(anchor.getAttribute("href") || "");
       }}
       onPointerDown={(e) => {
         // A text box lets the press reach the widget frame so the box can be
         // selected, moved, and resized. A shape label keeps the press so
         // typing does not start a drag.
         if (singleLine) e.stopPropagation();
+        const target = e.target;
+        if (!(target instanceof Element) || editing) return;
+        if (target.closest("a")) e.stopPropagation();
       }}
       onDoubleClick={(e) => e.stopPropagation()}
       onPaste={(e) => {
         e.preventDefault();
         const text = e.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
         document.execCommand("insertText", false, singleLine ? text.replace(/\n/g, " ") : text);
+        if (ref.current) autolinkEditor(ref.current, "all");
         persistLive();
       }}
       onBlur={(e) => {
@@ -224,6 +247,11 @@ function persistLive() {
         if (mod && e.altKey && key === "h") {
           e.preventDefault();
           applyFormat(widgetId, "highlight", { singleLine, content: contentRef.current });
+          return;
+        }
+        if (mod && !e.altKey && key === "k") {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("bb-edit-link", { detail: { widgetId } }));
           return;
         }
         if (!singleLine) return;

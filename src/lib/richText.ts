@@ -1,9 +1,10 @@
 // ---------------------------------------------------------------------------
 // Rich text stored in a widget's content string.
 // ---------------------------------------------------------------------------
-// Plain notes stay plain text. Bold, underline, and highlight are saved as a
-// small HTML subset (<b>, <u>, <mark>, <br>) so a selection can be formatted
-// the way a word processor does it.
+// Plain notes stay plain text. Bold, underline, highlight, and links are saved
+// as a small HTML subset (<b>, <u>, <mark>, <a>, <br>) so a selection can be
+// formatted the way a word processor does it. A URL typed or pasted in the
+// text becomes a link. A span marked data-bb-plain is a URL the user unlinked.
 
 export const DEFAULT_HIGHLIGHT = "#ffe566";
 
@@ -18,7 +19,7 @@ export function setHighlightColor(color: string): void {
 }
 
 export function isRichContent(content: string): boolean {
-  return /<\/?(b|u|mark|br)\b/i.test(content);
+  return /<\/?(b|u|mark|a|br)\b|data-bb-plain/i.test(content);
 }
 
 export function plainText(content: string): string {
@@ -41,6 +42,57 @@ function escapeText(text: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+}
+
+function escapeAttr(value: string): string {
+  return escapeText(value).replace(/"/g, "&quot;");
+}
+
+/** http(s) or mailto only. A bare domain is treated as https. */
+export function safeHref(raw: string): string | null {
+  let href = raw.trim();
+  if (!href || /\s/.test(href)) return null;
+  if (/^mailto:/i.test(href)) {
+    return /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(href) ? href : null;
+  }
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+    href = `https://${href.replace(/^\/\//, "")}`;
+  }
+  try {
+    const url = new URL(href);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!url.hostname.includes(".")) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function urlMatches(text: string): IterableIterator<RegExpMatchArray> {
+  return text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"']+/gi);
+}
+
+/** Turn raw URLs in a text string into anchor tags. */
+function linkifyPlain(text: string): string {
+  let out = "";
+  let last = 0;
+  for (const match of urlMatches(text)) {
+    const index = match.index ?? 0;
+    let raw = match[0];
+    let trail = "";
+    while (raw && /[.,;:!?)\]]$/.test(raw)) {
+      trail = raw.slice(-1) + trail;
+      raw = raw.slice(0, -1);
+    }
+    const href = raw ? safeHref(raw) : null;
+    if (!href) continue;
+    out += escapeText(text.slice(last, index));
+    out += `<a href="${escapeAttr(href)}">${escapeText(raw)}</a>`;
+    out += escapeText(trail);
+    last = index + match[0].length;
+  }
+  out += escapeText(text.slice(last));
+  return out;
 }
 
 function hexFromCss(value: string): string | null {
@@ -78,21 +130,33 @@ function elementHighlight(el: Element | null, stop: HTMLElement): string | null 
   return null;
 }
 
-function serializeChildren(node: Node): string {
+function serializeChildren(node: Node, allowLinks = true): string {
   let html = "";
   node.childNodes.forEach((child) => {
-    html += serializeNode(child);
+    html += serializeNode(child, allowLinks);
   });
   return html;
 }
 
-function serializeNode(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return escapeText(node.textContent ?? "");
+function serializeNode(node: Node, allowLinks = true): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node.textContent ?? "";
+    return allowLinks ? linkifyPlain(text) : escapeText(text);
+  }
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const el = node as HTMLElement;
   const tag = el.tagName;
   if (tag === "BR") return "<br>";
-  let inner = serializeChildren(el);
+  if (tag === "A") {
+    const href = safeHref(el.getAttribute("href") || "");
+    const inner = serializeChildren(el, false);
+    if (!href) return inner;
+    return `<a href="${escapeAttr(href)}">${inner}</a>`;
+  }
+  if (el.hasAttribute("data-bb-plain")) {
+    return `<span data-bb-plain="">${serializeChildren(el, false)}</span>`;
+  }
+  let inner = serializeChildren(el, allowLinks);
   if (tag === "DIV" || tag === "P") {
     if (inner && !inner.endsWith("<br>")) inner += "<br>";
     return inner;
@@ -124,12 +188,12 @@ function collapseEmpty(html: string): string {
   let prev = "";
   while (cur !== prev) {
     prev = cur;
-    cur = cur.replace(/<(b|u|mark)(\s[^>]*)?>\s*<\/\1>/gi, "");
+    cur = cur.replace(/<(b|u|mark|a|span)(\s[^>]*)?>\s*<\/\1>/gi, "");
   }
   return cur.replace(/(?:<br>)+$/i, "");
 }
 
-/** Keep only bold, underline, highlight, and line breaks. */
+/** Keep only bold, underline, highlight, links, and line breaks. */
 export function sanitizeRichHtml(html: string): string {
   const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = doc.body.firstElementChild;
@@ -140,7 +204,7 @@ export function sanitizeRichHtml(html: string): string {
 export function contentToHtml(content: string): string {
   if (!content) return "";
   if (isRichContent(content)) return sanitizeRichHtml(content);
-  return escapeText(content).replace(/\n/g, "<br>");
+  return linkifyPlain(content).replace(/\n/g, "<br>");
 }
 
 /** Persist editor HTML. Unformatted text is stored as plain text. */
@@ -206,9 +270,10 @@ export function formatState(editor: HTMLElement | null): {
   bold: boolean;
   underline: boolean;
   highlight: boolean;
+  link: boolean;
 } {
   if (!editor || document.activeElement !== editor || !selectionInside(editor)) {
-    return { bold: false, underline: false, highlight: false };
+    return { bold: false, underline: false, highlight: false, link: false };
   }
   const commandColor = hexFromCss(document.queryCommandValue("backColor") || "");
   const boxColor = hexFromCss(editor.style.backgroundColor);
@@ -221,7 +286,28 @@ export function formatState(editor: HTMLElement | null): {
     bold: document.queryCommandState("bold"),
     underline: document.queryCommandState("underline"),
     highlight: !!elementHighlight(anchorElement(), editor) || pendingHighlight,
+    link: !!linkFromSelection(editor),
   };
+}
+
+export function linkFromSelection(editor: HTMLElement | null): HTMLAnchorElement | null {
+  if (!editor) return null;
+  const el = anchorElement();
+  const anchor = el?.closest("a");
+  if (!(anchor instanceof HTMLAnchorElement) || !editor.contains(anchor)) return null;
+  return anchor;
+}
+
+/** Open a link in the system browser, or a new tab when this is the website. */
+export async function openExternal(href: string): Promise<void> {
+  const safe = safeHref(href);
+  if (!safe) return;
+  if ("__TAURI_INTERNALS__" in window) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(safe);
+    return;
+  }
+  window.open(safe, "_blank", "noopener,noreferrer");
 }
 
 /** Tell the editor to save. A plain Event is treated as a zoom glitch and undone. */
@@ -411,4 +497,158 @@ export function placeCaretAtEnd(el: HTMLElement) {
   const sel = window.getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
+}
+
+export function selectedLinkHref(editor: HTMLElement | null): string | null {
+  const live = linkFromSelection(editor);
+  if (live) return live.getAttribute("href");
+  if (!editor || !savedRange) return null;
+  const node = savedRange.startContainer;
+  if (!editor.contains(node)) return null;
+  const el = node instanceof Element ? node : node.parentElement;
+  const anchor = el?.closest("a");
+  if (!(anchor instanceof HTMLAnchorElement) || !editor.contains(anchor)) return null;
+  return anchor.getAttribute("href");
+}
+
+function selectNodeContents(el: HTMLElement) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
+function anchorFromSaved(editor: HTMLElement): HTMLAnchorElement | null {
+  if (!savedRange) return null;
+  const node = savedRange.startContainer;
+  if (!editor.contains(node)) return null;
+  const el = node instanceof Element ? node : node.parentElement;
+  const anchor = el?.closest("a");
+  if (!(anchor instanceof HTMLAnchorElement) || !editor.contains(anchor)) return null;
+  return anchor;
+}
+
+function unlinkAnchor(anchor: HTMLAnchorElement) {
+  const span = document.createElement("span");
+  span.dataset.bbPlain = "";
+  while (anchor.firstChild) span.appendChild(anchor.firstChild);
+  anchor.replaceWith(span);
+}
+
+/**
+ * Link the selection, or remove the link when `href` is null.
+ * Returns updated stored text when there is no open editor.
+ */
+export function applyLink(
+  widgetId: string,
+  href: string | null,
+  content: string
+): string | null {
+  const safe = href == null ? null : safeHref(href);
+  if (href != null && !safe) return null;
+  const editor = findRichEditor(widgetId);
+  if (!editor || !editor.isContentEditable) {
+    const html = contentToHtml(content).replace(/<\/?a\b[^>]*>/gi, "");
+    if (!safe) return htmlToStored(`<span data-bb-plain="">${html}</span>`);
+    return htmlToStored(`<a href="${escapeAttr(safe)}">${html}</a>`);
+  }
+
+  const savedAnchor = anchorFromSaved(editor);
+  editor.focus();
+  if (!restoreSelection(editor) && !selectionInside(editor) && safe) {
+    placeCaretAtEnd(editor);
+  }
+
+  editor.dataset.bbFormatting = "1";
+  try {
+    if (!safe) {
+      const anchor = linkFromSelection(editor) || savedAnchor;
+      if (anchor) unlinkAnchor(anchor);
+    } else {
+      const existing = linkFromSelection(editor);
+      if (existing) selectNodeContents(existing);
+      const offsets = selectionOffsets(editor);
+      const collapsed = !offsets || offsets.start === offsets.end;
+      if (collapsed) {
+        document.execCommand("insertText", false, safe);
+        const end = selectionOffsets(editor)?.end ?? safe.length;
+        selectOffsets(editor, Math.max(0, end - safe.length), end);
+      }
+      document.execCommand("createLink", false, safe);
+      const created = linkFromSelection(editor);
+      const parent = created?.parentElement;
+      if (
+        created &&
+        parent?.hasAttribute("data-bb-plain") &&
+        parent.childNodes.length === 1
+      ) {
+        parent.replaceWith(created);
+      }
+    }
+  } finally {
+    delete editor.dataset.bbFormatting;
+  }
+  syncEditor(editor);
+  return null;
+}
+
+function skipLinkify(node: Text): boolean {
+  const parent = node.parentElement;
+  return !!parent?.closest("a, [data-bb-plain]");
+}
+
+/** Turn finished URLs in the editor into links without moving the caret. */
+export function autolinkEditor(
+  editor: HTMLElement,
+  mode: "completed" | "all"
+): boolean {
+  const offsets = selectionOffsets(editor);
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let current = walker.nextNode() as Text | null;
+  while (current) {
+    texts.push(current);
+    current = walker.nextNode() as Text | null;
+  }
+
+  let changed = false;
+  for (const node of texts) {
+    if (!node.isConnected || skipLinkify(node)) continue;
+    if (linkifyTextNode(node, mode)) changed = true;
+  }
+  if (changed && offsets) selectOffsets(editor, offsets.start, offsets.end);
+  return changed;
+}
+
+function linkifyTextNode(node: Text, mode: "completed" | "all"): boolean {
+  const text = node.textContent ?? "";
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  let found = false;
+  for (const match of urlMatches(text)) {
+    const index = match.index ?? 0;
+    let raw = match[0];
+    let trail = "";
+    while (raw && /[.,;:!?)\]]$/.test(raw)) {
+      trail = raw.slice(-1) + trail;
+      raw = raw.slice(0, -1);
+    }
+    const href = raw ? safeHref(raw) : null;
+    const after = text.slice(index + match[0].length);
+    const finished = mode === "all" || /^\s/.test(after);
+    if (!href || !finished) continue;
+    found = true;
+    if (index > last) frag.append(text.slice(last, index));
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.textContent = raw;
+    frag.append(anchor);
+    if (trail) frag.append(trail);
+    last = index + match[0].length;
+  }
+  if (!found) return false;
+  if (last < text.length) frag.append(text.slice(last));
+  node.replaceWith(frag);
+  return true;
 }

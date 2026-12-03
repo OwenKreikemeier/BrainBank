@@ -21,7 +21,7 @@ import {
 import { useUiStore } from "../../store/uiStore";
 import { useWidgetsStore } from "../../store/widgetsStore";
 import { fitSingleLineFont } from "../../lib/fitTextFont";
-import { contentToHtml, isRichContent, plainText } from "../../lib/richText";
+import { contentToHtml, isRichContent, openExternal, plainText } from "../../lib/richText";
 import { WidgetChrome } from "./WidgetChrome";
 import { ShapeSvg } from "./ShapeSvg";
 import { RichTextEditor } from "./RichTextEditor";
@@ -104,6 +104,15 @@ export function ShapeBlockView({
           plainText(label).trim() !== "" && (
             <span
               className="bb-rich"
+              onClick={(e) => {
+                const target = e.target;
+                if (!(target instanceof Element)) return;
+                const anchor = target.closest("a");
+                if (!anchor || e.detail > 1) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void openExternal(anchor.getAttribute("href") || "");
+              }}
               style={{
                 maxWidth: "100%",
                 fontFamily,
