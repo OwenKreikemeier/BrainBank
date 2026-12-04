@@ -11,9 +11,10 @@
     <div id="root"></div>
     <script>
       // Paint the splash colour before React so the canvas never flashes through.
-      // Light mode is white. Dark mode, the default, is black.
-      if (window.__TAURI_INTERNALS__) {
-        var bg = "#000000";
+      // Light mode is white. Dark mode, the default, is the app's dark canvas
+      // colour (THEME_COLORS.dark.background in settingsStore.ts).
+      if (window.__TAURI_INTERNALS__) (function () {
+        var bg = "#0f1117";
         try {
           var saved = localStorage.getItem("brainbank-settings");
           if (saved && JSON.parse(saved).theme === "light") bg = "#ffffff";
@@ -22,7 +23,34 @@
         document.body.style.background = bg;
         var root = document.getElementById("root");
         if (root) root.style.background = bg;
-      }
+        // The window is created hidden and off screen so it never shows the
+        // blank page a webview starts with. Now that the colour is known, have
+        // the window filled with it and shown while still off screen. Once this
+        // page has drawn into it, put it on screen. The short wait after the
+        // frames lets the drawn frame reach the window, and the last timer
+        // covers a webview that holds frames back.
+        var call = function (command, args) {
+          try {
+            return window.__TAURI_INTERNALS__.invoke(command, args).catch(function () {});
+          } catch (e) {
+            return Promise.resolve();
+          }
+        };
+        var revealed = false;
+        var reveal = function () {
+          if (revealed) return;
+          revealed = true;
+          call("reveal_main_window");
+        };
+        call("show_main_window", { background: bg }).then(function () {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              setTimeout(reveal, 80);
+            });
+          });
+          setTimeout(reveal, 500);
+        });
+      })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
